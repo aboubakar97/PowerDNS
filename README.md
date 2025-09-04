@@ -31,5 +31,5 @@ Le script Bash installe et configure :
 ### 1. Cloner le dépôt
 
 ```bash
-git clone https://github.com/votre-utilisateur/pdns-installer.git
+git clone https://github.com/aboubakar97/PowerDNS/
 cd pdns-installer
