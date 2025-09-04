@@ -1,0 +1,181 @@
+##################################################
+# ÉTAPES MANUELLES PENDANT L'INSTALLATION PDNS
+##################################################
+
+1. Étape : mysql_secure_installation
+------------------------------------
+Lancer la commande suivante :
+    sudo mysql_secure_installation
+
+Répondre aux questions comme suit :
+- Enter current password for root (enter for none): [appuyer sur Entrée si aucun mot de passe]
+- Set root password? [Y/n]: Y
+- New password: [Entrer un mot de passe root sécurisé]
+- Remove anonymous users? [Y/n]: Y
+- Disallow root login remotely? [Y/n]: Y
+- Remove test database and access to it? [Y/n]: Y
+- Reload privilege tables now? [Y/n]: Y
+
+Attendre le message de confirmation.
+
+
+2. Étape : Édition de /etc/pdns/pdns.conf
+------------------------------------------
+Éditer le fichier :
+    sudo vim /etc/pdns/pdns.conf
+
+Vérifier que **le backend bind est désactivé** :
+    # launch=bind
+
+Ajouter ou modifier les lignes suivantes pour activer MariaDB :
+    launch=gmysql
+    gmysql-host=127.0.0.1
+    gmysql-port=3306
+    gmysql-dbname=powerdns
+    gmysql-user=powerdns_user
+    gmysql-password=Strongpassword
+
+Activer l'API REST (optionnel mais recommandé) :
+    api=yes
+    api-key=ce84a926-d5b4-4961-8b78-cb4b1d723423
+    webserver=yes
+    webserver-address=127.0.0.1
+    webserver-port=8081
+
+Enregistrez les modifications et vérifiez la connexion à la base de données
+
+sudo pdns_server --daemon=no --guardian=no --loglevel=9
+
+	
+3. Étape : Création du fichier /etc/nginx/conf.d/powerdns-admin.conf
+--------------------------------------------------------------------
+
+Créer le fichier de configuration NGINX :
+    sudo vim /etc/nginx/conf.d/powerdns-admin.conf
+
+Y coller la configuration suivante (en adaptant `server_name` si besoin) :
+
+    server {
+      listen    *:80;
+      server_name 10.95.1.216;
+
+      index       index.html index.htm index.php;
+      root        /var/www/html/pdns;
+      access_log  /var/log/nginx/pdnsadmin_access.log combined;
+      error_log   /var/log/nginx/pdnsadmin_error.log;
+
+      client_max_body_size    10m;
+      client_body_buffer_size 128k;
+      proxy_redirect          off;
+      proxy_connect_timeout   90;
+      proxy_send_timeout      90;
+      proxy_read_timeout      90;
+      proxy_buffers           32 4k;
+      proxy_buffer_size       8k;
+      proxy_set_header        Host $host;
+      proxy_set_header        X-Real-IP $remote_addr;
+      proxy_set_header        X-Forwarded-For $proxy_add_x_forwarded_for;
+      proxy_headers_hash_bucket_size 64;
+
+      # Fichiers statiques
+      location ~ ^/static/ {
+          include /etc/nginx/mime.types;
+          root /var/www/html/pdns/powerdnsadmin;
+      }
+
+      # Images longue durée
+      location ~* \.(jpg|jpeg|png|gif)$ {
+          expires 365d;
+      }
+
+      # CSS et JS cache 7 jours
+      location ~* ^.+\.(css|js)$ {
+          expires 7d;
+      }
+
+      # Application principale
+      location / {
+          proxy_pass            http://unix:/run/pdnsadmin/socket;
+          proxy_read_timeout    120;
+          proxy_connect_timeout 120;
+          proxy_redirect        off;
+      }
+    }
+
+Ensuite, redémarrer NGINX :
+    sudo systemctl restart nginx
+4. Étape : Édition de default_config.py pour PowerDNS-Admin
+------------------------------------------------------------
+Éditer le fichier :
+    sudo vim /var/www/html/pdns/powerdnsadmin/default_config.py
+
+Ajouter les lignes suivantes (ou modifier si elles existent) :
+
+    import urllib
+
+    ### DATABASE CONFIG
+    SQLA_DB_USER = 'powerdns_user'
+    SQLA_DB_PASSWORD = 'Strongpassword'
+    SQLA_DB_HOST = '127.0.0.1'
+    SQLA_DB_NAME = 'powerdns'
+    SQLALCHEMY_TRACK_MODIFICATIONS = True
+    SQLALCHEMY_DATABASE_URI = 'mysql://{}:{}@{}/{}'.format(
+        urllib.parse.quote_plus(SQLA_DB_USER),
+        urllib.parse.quote_plus(SQLA_DB_PASSWORD),
+        SQLA_DB_HOST,
+        SQLA_DB_NAME
+    )	
+
+5. Étape : Création des fichiers systemd pour PowerDNS-Admin
+--------------------------------------------------------------
+
+Créer le fichier suivant :
+    sudo vim /etc/systemd/system/pdnsadmin.service
+
+Y mettre :
+
+    [Unit]
+    Description=PowerDNS-Admin
+    Requires=pdnsadmin.socket
+    After=network.target
+
+    [Service]
+    PIDFile=/run/pdnsadmin/pid
+    User=pdns
+    Group=pdns
+    WorkingDirectory=/var/www/html/pdns
+    ExecStart=/var/www/html/pdns/flask/bin/gunicorn --pid /run/pdnsadmin/pid --bind unix:/run/pdnsadmin/socket 'powerdnsadmin:create_app()'
+    ExecReload=/bin/kill -s HUP $MAINPID
+    ExecStop=/bin/kill -s TERM $MAINPID
+    PrivateTmp=true
+
+    [Install]
+    WantedBy=multi-user.target
+
+
+Créer le fichier suivant :
+    sudo vim /etc/systemd/system/pdnsadmin.socket
+
+Y mettre :
+
+    [Unit]
+    Description=PowerDNS-Admin socket
+
+    [Socket]
+    ListenStream=/run/pdnsadmin/socket
+
+    [Install]
+    WantedBy=sockets.target
+
+
+6. Étape : Redémarrage des services
+-------------------------------------
+Après avoir créé les fichiers ci-dessus, relancer les services :
+
+    sudo systemctl daemon-reload
+    sudo systemctl enable --now pdnsadmin.service pdnsadmin.socket
+    systemctl status pdnsadmin.service pdnsadmin.socket
+
+##################################################
+# FIN DU FICHIER
+##################################################
